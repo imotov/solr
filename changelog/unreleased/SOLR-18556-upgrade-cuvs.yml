@@ -1,0 +1,8 @@
+title: >
+  Upgrade cuvs-lucene and cuvs-java to 26.12.0, which fixes GPU-accelerated vector indexing with the cuvs module. 
+type: fixed
+authors:
+  - name: Igor Motov
+links:
+  - name: SOLR-18556
+    url: https://issues.apache.org/jira/browse/SOLR-18556

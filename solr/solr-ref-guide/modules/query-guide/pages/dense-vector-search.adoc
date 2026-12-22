@@ -1144,7 +1144,7 @@ Vector indexing with GPU acceleration does not work in Solr 10.1 (see SOLR-18556
 See xref:upgrade-notes:major-changes-in-solr-10.adoc#cuvs-gpu-acceleration-broken[Major Changes in Solr 10] for details.
 ====
 
-Building HNSW graphs, esp. with high dimensions and cardinality, is usually slow. If you have a NVIDIA GPU, then building HNSW based indexes can be sped up manifold. This is powered by the https://github.com/rapidsai/cuvs-lucene[cuVS-Lucene] library, a pluggable vectors format for Apache Lucene. It uses the state of the art https://arxiv.org/abs/2308.15136[CAGRA algorithm] for quickly building a fixed degree connected graph, which is then serialized into a HNSW graph. https://developer.nvidia.com/cuda-downloads[CUDA 13.0+] and https://jdk.java.net/archive/[JDK 22] are required to use this feature.
+Building HNSW graphs, esp. with high dimensions and cardinality, is usually slow. If you have a NVIDIA GPU, then building HNSW based indexes can be sped up manifold. This is powered by the https://github.com/NVIDIA/cuvs[cuVS-Lucene] library, a pluggable vectors format for Apache Lucene. It uses the state of the art https://arxiv.org/abs/2308.15136[CAGRA algorithm] for quickly building a fixed degree connected graph, which is then serialized into a HNSW graph. https://developer.nvidia.com/cuda-downloads[CUDA 13.0+] and JDK 22 or later are required to use this feature, and JDK 25 is recommended.
 
 You can know more about Nvidia's cuVS library here: https://developer.nvidia.com/cuvs
 
@@ -1159,7 +1159,7 @@ Define the `fieldType` in the schema, with knnAlgorithm set to `cagra_hnsw`:
 
 [source,xml]
 ----
-<fieldType name="knn_vector" class="solr.DenseVectorField" vectorDimension="8" knnAlgorithm="cagra_hnsw" similarityFunction="cosine" cuvsWriterThreads="32" cuvsIntGraphDegree="128" cuvsGraphDegree="64" cuvsHnswLayers="1" cuvsHnswM="16" cuvsHnswEfConstruction="100"/>
+<fieldType name="knn_vector" class="solr.DenseVectorField" vectorDimension="8" knnAlgorithm="cagra_hnsw" similarityFunction="cosine" cuvsWriterThreads="32" cuvsIntGraphDegree="128" cuvsGraphDegree="64" cuvsHnswLayers="1" cuvsHnswM="32" cuvsHnswEfConstruction="100"/>
 ----
 
 Define the xref:configuration-guide:codec-factory.adoc[codecFactory] in xref:configuration-guide:configuring-solrconfig-xml.adoc[solrconfig.xml]
@@ -1179,7 +1179,8 @@ Where:
 
 * `cuvsHnswLayers` - Number of HNSW graph layers to construct while building the HNSW index
 
-* `cuvsHnswM` - cuvsHnswM parameter passed to the fallback Lucene99HnswVectorsWriter
+* `cuvsHnswM` - HNSW M parameter, used to build the graph on the CPU when no GPU is available.
+It is raised to half of `cuvsGraphDegree` if a smaller value is specified, to avoid cuVS rejecting it.
 
 * `cuvsHnswEfConstruction` - cuvsHnswEfConstruction parameter passed to the fallback Lucene99HnswVectorsWriter
 
@@ -1259,16 +1260,16 @@ nvcc --version
 +
 [source,sh]
 ----
-# Create virtual environment and install libcuvs-cu13 from NVIDIA's RAPIDS repositories
+# Create virtual environment for libcuvs-cu13, which requires Python 3.12 or later.
 python3 -m venv libcuvs-env
 source libcuvs-env/bin/activate
 
-# Install libcuvs-cu13 from NVIDIA's RAPIDS wheels (fetches latest 25.10.x artifact)
-pip install "libcuvs-cu13<25.11.0" --pre --extra-index-url=https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/
+# Install libcuvs-cu13 from NVIDIA's RAPIDS wheels (the version must match the cuvs-java jar in modules/cuvs/lib)
+pip install "libcuvs-cu13==26.12.*"
 
 # Set LD_LIBRARY_PATH to include libcuvs libraries
 SITE_PACKAGES_PATH=$(pwd)/$(find libcuvs-env -name site-packages)
-export VENV_LIB=$SITE_PACKAGES_PATH/libcuvs/lib64:$SITE_PACKAGES_PATH/librmm/lib64:$SITE_PACKAGES_PATH/rapids_logger/lib64
+export VENV_LIB=$SITE_PACKAGES_PATH/libcuvs/lib64:$SITE_PACKAGES_PATH/librmm/lib64:$SITE_PACKAGES_PATH/libkvikio/lib64:$SITE_PACKAGES_PATH/rapids_logger/lib64
 export LD_LIBRARY_PATH=$VENV_LIB:$LD_LIBRARY_PATH:/usr/local/cuda-13/lib64
 
 # Verify libcuvs_c.so is available
@@ -1342,7 +1343,7 @@ cat > cuvs_configset/conf/managed-schema << 'EOF'
                cuvsIntGraphDegree="128"
                cuvsGraphDegree="64"
                cuvsHnswLayers="1"
-               cuvsHnswM="16"
+               cuvsHnswM="32"
                cuvsHnswEfConstruction="100"/>
     <fieldType name="plong" class="solr.LongPointField" useDocValuesAsStored="false"/>
 

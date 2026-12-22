@@ -16,7 +16,9 @@
  */
 package org.apache.solr.cuvs;
 
-import com.nvidia.cuvs.lucene.Lucene99AcceleratedHNSWVectorsFormat;
+import com.nvidia.cuvs.CuVSResources;
+import com.nvidia.cuvs.lucene.CuVSCodecs;
+import com.nvidia.cuvs.lucene.ThreadLocalCuVSResourcesProvider;
 import java.io.IOException;
 import java.lang.invoke.MethodHandles;
 import java.nio.file.Files;
@@ -25,9 +27,15 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.apache.commons.io.file.PathUtils;
+import org.apache.lucene.codecs.KnnVectorsFormat;
+import org.apache.lucene.codecs.KnnVectorsReader;
+import org.apache.lucene.codecs.KnnVectorsWriter;
 import org.apache.lucene.codecs.perfield.PerFieldKnnVectorsFormat;
 import org.apache.lucene.document.Document;
+import org.apache.lucene.index.SegmentReadState;
+import org.apache.lucene.index.SegmentWriteState;
 import org.apache.lucene.search.IndexSearcher;
 import org.apache.lucene.search.KnnFloatVectorQuery;
 import org.apache.lucene.search.ScoreDoc;
@@ -92,9 +100,108 @@ public class TestCuVSCodecSupportIT extends SolrTestCaseJ4 {
         formats.getKnnVectorsFormatForField("vector_raw_only").getName());
   }
 
+  /** The graph degree of this field (64) is larger than 2 * cuvsHnswM (32). */
+  @Test
+  public void testGraphDegreeLargerThanHnswMAllows() {
+    var formats = (PerFieldKnnVectorsFormat) h.getCore().getCodec().knnVectorsFormat();
+    assertEquals(
+        CuVSCodecs.acceleratedHNSWFormat().getName(),
+        formats.getKnnVectorsFormatForField(VECTOR_FIELD1).getName());
+  }
+
+  @Test
+  public void testCagraFieldReleasesHandles() {
+    var formats = (PerFieldKnnVectorsFormat) h.getCore().getCodec().knnVectorsFormat();
+    assertTrue(
+        formats.getKnnVectorsFormatForField(VECTOR_FIELD1) instanceof HandleReleasingVectorsFormat);
+  }
+
+  /** The thread that creates a segment writer must not be left with an open cuVS handle. */
+  @Test
+  public void testCreatingWriterReleasesHandle() throws IOException {
+    AtomicBoolean closed = new AtomicBoolean();
+    createWriter(new FakeHandle(() -> closed.set(true)));
+    assertTrue("The handle was not released", closed.get());
+  }
+
+  @Test
+  public void testFailedReleaseDoesNotFailWriter() throws IOException {
+    CuVSResources handle =
+        new FakeHandle(
+            () -> {
+              throw new RuntimeException("Expected by the test");
+            });
+    createWriter(handle);
+    assertNotSame(
+        "The broken handle is still in use",
+        handle,
+        ThreadLocalCuVSResourcesProvider.getCuVSResourcesInstance());
+    ThreadLocalCuVSResourcesProvider.closeCuVSResourcesInstance();
+  }
+
+  @Test
+  public void testFailedHandleCreationIsRetried() throws IOException {
+    assumeTrue("Skipping cuvs tests", ThreadLocalCuVSResourcesProvider.isSupported());
+    ThreadLocalCuVSResourcesProvider.closeCuVSResourcesInstance();
+    // cuvs-lucene keeps null for the thread when it can't open a handle
+    createWriter(null);
+    assertTrue("The GPU is no longer used", ThreadLocalCuVSResourcesProvider.isSupported());
+    ThreadLocalCuVSResourcesProvider.closeCuVSResourcesInstance();
+  }
+
+  /** Creates a segment writer with a format that leaves the given handle on the thread. */
+  private static void createWriter(CuVSResources handle) throws IOException {
+    KnnVectorsFormat format =
+        new KnnVectorsFormat("test") {
+          @Override
+          public KnnVectorsWriter fieldsWriter(SegmentWriteState state) {
+            ThreadLocalCuVSResourcesProvider.setCuVSResourcesInstance(handle);
+            return null;
+          }
+
+          @Override
+          public KnnVectorsReader fieldsReader(SegmentReadState state) {
+            throw new UnsupportedOperationException();
+          }
+
+          @Override
+          public int getMaxDimensions(String fieldName) {
+            return DATASET_DIMENSION;
+          }
+        };
+    new HandleReleasingVectorsFormat(format).fieldsWriter(null);
+  }
+
+  private record FakeHandle(Runnable onClose) implements CuVSResources {
+    @Override
+    public ScopedAccess access() {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public int deviceId() {
+      return 0;
+    }
+
+    @Override
+    public void close() {
+      onClose.run();
+    }
+
+    @Override
+    public Path tempDirectory() {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public void setWorkspacePool(long initialSizeBytes) {
+      throw new UnsupportedOperationException();
+    }
+  }
+
   @Test
   public void testIndexAndSearch() throws IOException {
-    assumeTrue("Skipping cuvs tests", Lucene99AcceleratedHNSWVectorsFormat.supported());
+    assumeTrue("Skipping cuvs tests", ThreadLocalCuVSResourcesProvider.isSupported());
     SolrCore solrCore = h.getCore();
     SolrConfig config = solrCore.getSolrConfig();
     String codecFactory = config.get("codecFactory").attr("class");

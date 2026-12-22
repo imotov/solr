@@ -16,7 +16,8 @@
  */
 package org.apache.solr.cuvs;
 
-import com.nvidia.cuvs.lucene.Lucene99AcceleratedHNSWVectorsFormat;
+import com.nvidia.cuvs.lucene.AcceleratedHNSWParams;
+import com.nvidia.cuvs.lucene.CuVSCodecs;
 import java.lang.invoke.MethodHandles;
 import org.apache.lucene.codecs.FilterCodec;
 import org.apache.lucene.codecs.KnnVectorsFormat;
@@ -32,8 +33,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * This codec utilizes the Lucene99AcceleratedHNSWVectorsFormat from the lucene-cuvs library to
- * enable GPU-based accelerated vector search.
+ * This codec utilizes the accelerated HNSW vectors format from the cuvs-lucene library to enable
+ * GPU-based accelerated vector search.
  *
  * @since 10.0.0
  */
@@ -84,9 +85,15 @@ public class CuVSCodec extends FilterCodec {
               assert cuvsHnswEfConstruction > 0
                   : "cuvsHnswEfConstruction cannot be less then or equal to 0";
 
+              // An HNSW graph holds at most 2 * M neighbors per node, and cuvs-lucene now rejects a
+              // wider CAGRA graph, so we need to ensure M is high enough to fit the configured
+              // graph degree.
+              int minHnswM = Math.ceilDiv(Math.min(cuvsGraphDegree, cuvsIntGraphDegree), 2);
+              cuvsHnswM = Math.max(cuvsHnswM, minHnswM);
+
               if (log.isInfoEnabled()) {
                 log.info(
-                    "Initializing Lucene99AcceleratedHNSWVectorsFormat with parameter values: cuvsWriterThreads {}, cuvsIntGraphDegree {}, cuvsGraphDegree {}, cuvsHnswLayers {}, cuvsHnswM {}, cuvsHnswEfConstruction {}",
+                    "Initializing cuVS accelerated HNSW vectors format with parameter values: cuvsWriterThreads {}, cuvsIntGraphDegree {}, cuvsGraphDegree {}, cuvsHnswLayers {}, cuvsHnswM {}, cuvsHnswEfConstruction {}",
                     cuvsWriterThreads,
                     cuvsIntGraphDegree,
                     cuvsGraphDegree,
@@ -94,13 +101,18 @@ public class CuVSCodec extends FilterCodec {
                     cuvsHnswM,
                     cuvsHnswEfConstruction);
               }
-              return new Lucene99AcceleratedHNSWVectorsFormat(
-                  cuvsWriterThreads,
-                  cuvsIntGraphDegree,
-                  cuvsGraphDegree,
-                  cuvsHnswLayers,
-                  cuvsHnswM,
-                  cuvsHnswEfConstruction);
+              return new HandleReleasingVectorsFormat(
+                  CuVSCodecs.acceleratedHNSWFormat(
+                      new AcceleratedHNSWParams.Builder()
+                          // The default strategy ignores the configured graph degrees
+                          .withStrategy(AcceleratedHNSWParams.Strategy.CUSTOM)
+                          .withWriterThreads(cuvsWriterThreads)
+                          .withIntermediateGraphDegree(cuvsIntGraphDegree)
+                          .withGraphDegree(cuvsGraphDegree)
+                          .withHNSWLayer(cuvsHnswLayers)
+                          .withMaxConn(cuvsHnswM)
+                          .withBeamWidth(cuvsHnswEfConstruction)
+                          .build()));
             } else if (DenseVectorField.HNSW_ALGORITHM.equals(knnAlgorithm)) {
               return fallbackCodec.getKnnVectorsFormatForField(field);
             } else {

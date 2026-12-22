@@ -97,7 +97,7 @@ public class DenseVectorField extends FloatPointField {
   static final int DEFAULT_CUVS_INT_GRAPH_DEGREE = 128;
   static final int DEFAULT_CUVS_GRAPH_DEGREE = 64;
   static final int DEFAULT_CUVS_HNSW_LAYERS = 1;
-  static final int DEFAULT_CUVS_HNSW_MAX_CONNECTIONS = 16;
+  static final int DEFAULT_CUVS_HNSW_MAX_CONNECTIONS = 32;
   static final int DEFAULT_CUVS_HNSW_EF_CONSTRUCTION = 100;
 
   private int dimension;
